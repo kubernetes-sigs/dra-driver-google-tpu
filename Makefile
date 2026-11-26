@@ -27,13 +27,17 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_DIR := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
 GOLANGCI_LINT := $(GOLANGCI_LINT_DIR)/golangci-lint
 
+ZIZMOR_VERSION := v1.30.0
+ZIZMOR_DIR := $(CURDIR)/bin/zizmor-$(ZIZMOR_VERSION)
+ZIZMOR := $(ZIZMOR_DIR)/zizmor
+
 include $(CURDIR)/common.mk
 
 CMDS := $(patsubst ./cmd/%/,%,$(sort $(dir $(wildcard ./cmd/*/))))
 CMD_TARGETS := $(patsubst %,cmd-%, $(CMDS))
 
-CHECK_TARGETS := lint helm-lint verify-boilerplate
-MAKE_TARGETS := binaries build check vendor verify-go-modules fmt test test-e2e cmds coverage install.lint $(CHECK_TARGETS)
+CHECK_TARGETS := lint helm-lint verify-boilerplate verify-zizmor
+MAKE_TARGETS := binaries build check vendor verify-go-modules fmt test test-e2e cmds coverage install.lint install.zizmor $(CHECK_TARGETS)
 
 TARGETS := $(MAKE_TARGETS) $(CMD_TARGETS)
 
@@ -107,6 +111,35 @@ $(VERIFY_BOILERPLATE):
 	$(MKDIR) -p $(BUILD_BIN_PATH)
 	curl -fsSL -o $@.tmp https://raw.githubusercontent.com/kubernetes/repo-infra/$(REPO_INFRA_VERSION)/hack/verify_boilerplate.py
 	mv $@.tmp $@
+
+# Run zizmor on .github/workflows/
+verify-zizmor: $(ZIZMOR)
+	$(ZIZMOR) .github/workflows/
+
+install.zizmor: $(ZIZMOR)
+
+# zizmor runs on the build host (GOOS defaults to linux here), so the host is
+# detected with uname. An unsupported host is an error: a skipped security
+# check must not look like a passing one.
+$(ZIZMOR):
+	@set -e; \
+	host="$$(uname -s)/$$(uname -m)"; \
+	case "$$host" in \
+		Linux/x86_64)               target=x86_64-unknown-linux-gnu  ;; \
+		Linux/aarch64|Linux/arm64)  target=aarch64-unknown-linux-gnu ;; \
+		Darwin/x86_64)              target=x86_64-apple-darwin       ;; \
+		Darwin/arm64)               target=aarch64-apple-darwin      ;; \
+		*) echo "no zizmor $(ZIZMOR_VERSION) binary for host $$host" >&2; exit 1 ;; \
+	esac; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	curl -sSfL --retry 5 --retry-delay 3 \
+		"https://github.com/zizmorcore/zizmor/releases/download/$(ZIZMOR_VERSION)/zizmor-$$target.tar.gz" \
+		-o "$$tmp"; \
+	mkdir -p $(ZIZMOR_DIR); \
+	tar -xzf "$$tmp" -C $(ZIZMOR_DIR) zizmor; \
+	chmod +x $(ZIZMOR); \
+	touch $(ZIZMOR)
 
 COVERAGE_FILE := coverage.out
 test: build cmds
