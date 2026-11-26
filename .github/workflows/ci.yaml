@@ -11,12 +11,37 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# The `./` reusable workflows below are resolved by GitHub from the commit that
+# triggered the run, not from a checkout, so zizmor's self-repository finding
+# does not apply.
 jobs:
   golang:
-    uses: ./.github/workflows/golang.yaml
+    uses: ./.github/workflows/golang.yaml # zizmor: ignore[self-repository]
 
   helm:
-    uses: ./.github/workflows/helm.yaml
+    uses: ./.github/workflows/helm.yaml # zizmor: ignore[self-repository]
 
   e2e:
-    uses: ./.github/workflows/e2e.yaml
+    uses: ./.github/workflows/e2e.yaml # zizmor: ignore[self-repository]
+
+  zizmor:
+    name: Zizmor
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      name: Checkout code
+      with:
+        persist-credentials: false
+
+    - name: Install Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    - name: Run zizmor
+      run: make verify-zizmor
