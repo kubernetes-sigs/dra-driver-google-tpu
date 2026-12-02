@@ -38,19 +38,35 @@ trap cleanup EXIT
 cd "${CURRENT_DIR}/../.."
 
 # Variables REGISTRY, IMAGE, and TAG are inherited from environment or set as defaults in common.sh
+ARCHITECTURES=(amd64 arm64)
+DOCKERFILE="deployments/container/Dockerfile"
+VERSION="${VERSION:-${TAG}}"
 
 echo "REGISTRY=${REGISTRY}"
 echo "IMAGE=${IMAGE}"
 echo "TAG=${TAG}"
+echo "VERSION=${VERSION}"
 
 if [[ "${MULTI_ARCH:-}" == "true" ]]; then
-  make -f deployments/container/Makefile container-multi-arch \
-    REGISTRY="${REGISTRY}" \
-    IMAGE="${IMAGE}" \
-    TAG="${TAG}"
+  docker buildx inspect img-builder > /dev/null 2>&1 \
+    || docker buildx create --name img-builder
+
+  for arch in "${ARCHITECTURES[@]}"; do
+    echo ">> Building for architecture: ${arch}"
+    docker buildx build \
+      --builder img-builder \
+      --platform "linux/${arch}" \
+      --build-arg "VERSION=${VERSION}" \
+      --output=type=docker \
+      -t "${REGISTRY}/${IMAGE}-${arch}:${TAG}" \
+      --pull \
+      -f "${DOCKERFILE}" \
+      .
+  done
 else
-  make -f deployments/container/Makefile docker-build \
-    REGISTRY="${REGISTRY}" \
-    IMAGE="${IMAGE}" \
-    TAG="${TAG}"
+  DOCKER_BUILDKIT=1 "${CONTAINER_TOOL}" build --pull \
+    --build-arg "VERSION=${VERSION}" \
+    --tag "${REGISTRY}/${IMAGE}:${TAG}" \
+    -f "${DOCKERFILE}" \
+    .
 fi

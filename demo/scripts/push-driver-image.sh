@@ -22,6 +22,7 @@ set -o pipefail
 source "${CURRENT_DIR}/common.sh"
 
 # Variables REGISTRY, IMAGE, and TAG are inherited from environment or set as defaults in common.sh
+ARCHITECTURES=(amd64 arm64)
 
 echo "REGISTRY=${REGISTRY}"
 echo "IMAGE=${IMAGE}"
@@ -31,15 +32,18 @@ echo "TAG=${TAG}"
 cd "${CURRENT_DIR}/../.."
 
 if [[ "${MULTI_ARCH:-}" == "true" ]]; then
-  # Push multi-arch images and manifest
-  # deployments/container/Makefile assumes IMAGE is just the name for these targets
-  make -f deployments/container/Makefile push-all-individual build-multi-arch push-multi-arch \
-    REGISTRY="${REGISTRY}" \
-    IMAGE="${IMAGE}" \
-    TAG="${TAG}"
+  manifest_args=()
+  for arch in "${ARCHITECTURES[@]}"; do
+    docker push "${REGISTRY}/${IMAGE}-${arch}:${TAG}"
+    manifest_args+=("${REGISTRY}/${IMAGE}-${arch}:${TAG}")
+  done
+
+  docker manifest create --amend "${REGISTRY}/${IMAGE}:${TAG}" "${manifest_args[@]}"
+  for arch in "${ARCHITECTURES[@]}"; do
+    docker manifest annotate --arch "${arch}" \
+      "${REGISTRY}/${IMAGE}:${TAG}" "${REGISTRY}/${IMAGE}-${arch}:${TAG}"
+  done
+  docker manifest push "${REGISTRY}/${IMAGE}:${TAG}"
 else
-  # Push single arch
-  # deployments/container/Makefile docker-push target assumes IMAGE is the full tag
-  make -f deployments/container/Makefile docker-push \
-    IMAGE="${REGISTRY}/${IMAGE}:${TAG}"
+  "${CONTAINER_TOOL}" push "${REGISTRY}/${IMAGE}:${TAG}"
 fi
