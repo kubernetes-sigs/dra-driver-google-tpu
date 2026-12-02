@@ -15,11 +15,13 @@
 ARG GOLANG_VERSION=undefined
 FROM google-go.pkg.dev/golang:1.26.0 as build
 
+ARG VERSION=""
+
 WORKDIR /build
 COPY . .
 
 RUN mkdir /artifacts
-RUN make PREFIX=/artifacts cmds
+RUN make PREFIX=/artifacts VERSION="${VERSION}" cmds
 
 FROM gcr.io/distroless/base:latest
 
