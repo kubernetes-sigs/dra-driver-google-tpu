@@ -22,6 +22,8 @@ jobs:
     - name: Lint
       run: make lint
 
+    - name: Verify boilerplate
+      run: make verify-boilerplate
 
   test:
     name: Unit Test
