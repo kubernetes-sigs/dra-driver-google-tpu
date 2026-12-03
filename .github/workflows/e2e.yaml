@@ -15,7 +15,7 @@ jobs:
     name: Bats e2e tests
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       name: Checkout code
 
     - name: Install kubectl and kind
@@ -29,7 +29,7 @@ jobs:
 
     - name: Setup Bats and bats libs
       id: setup-bats
-      uses: bats-core/bats-action@77d6fb60505b4d0d1d73e48bd035b55074bbfb43 # 4.0.0
+      uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
       with:
         support-path: ${{ github.workspace }}/tests/test_helper/bats-support
         assert-path: ${{ github.workspace }}/tests/test_helper/bats-assert
@@ -43,7 +43,7 @@ jobs:
 
     - name: Upload logs
       if: always()
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: kind-logs-${{ github.run_id }}
         path: ./_artifacts
