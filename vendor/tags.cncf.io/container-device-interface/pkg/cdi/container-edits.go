@@ -25,7 +25,7 @@ import (
 	"strings"
 
 	oci "github.com/opencontainers/runtime-spec/specs-go"
-	ocigen "github.com/opencontainers/runtime-tools/generate"
+	"tags.cncf.io/container-device-interface/internal/ociedit"
 	cdi "tags.cncf.io/container-device-interface/specs-go"
 )
 
@@ -42,6 +42,9 @@ const (
 	PoststartHook = "poststart"
 	// PoststopHook is the name of the OCI "poststop" hook.
 	PoststopHook = "poststop"
+
+	// NoPermissions requests empty cgroup permissions for a device.
+	NoPermissions = "none"
 )
 
 var (
@@ -76,14 +79,25 @@ func (e *ContainerEdits) Apply(spec *oci.Spec) error {
 	if e == nil || e.ContainerEdits == nil {
 		return nil
 	}
+	if err := e.Validate(); err != nil {
+		return err
+	}
 
-	specgen := ocigen.NewFromSpec(spec)
+	editor, err := ociedit.NewSpecEditor(spec)
+	if err != nil {
+		return fmt.Errorf("error creating spec editor: %w", err)
+	}
 	if len(e.Env) > 0 {
-		specgen.AddMultipleProcessEnv(e.Env)
+		editor.AddMultipleProcessEnv(e.Env)
 	}
 
 	for _, d := range e.DeviceNodes {
-		dn := DeviceNode{d}
+		// Work on a copy of the device node. e.DeviceNodes may point into a
+		// cached Spec (see Cache.InjectDevices), and fillMissingInfo() must
+		// not write host-derived information back into the cache: that would
+		// make later injections skip the host check and reuse stale values,
+		// and it races with concurrent injections of the same device.
+		dn := (&DeviceNode{d}).DeepCopy()
 
 		err := dn.fillMissingInfo()
 		if err != nil {
@@ -101,91 +115,74 @@ func (e *ContainerEdits) Apply(spec *oci.Spec) error {
 			}
 		}
 
-		specgen.RemoveDevice(dev.Path)
-		specgen.AddDevice(dev)
+		editor.RemoveDevice(dev.Path)
+		editor.AddDevice(dev)
 
 		if dev.Type == "b" || dev.Type == "c" {
 			access := d.Permissions
-			if access == "" {
+			switch access {
+			case "":
 				access = "rwm"
+			case NoPermissions:
+				access = ""
 			}
-			specgen.AddLinuxResourcesDevice(true, dev.Type, &dev.Major, &dev.Minor, access)
+			editor.AddLinuxResourcesDevice(true, dev.Type, &dev.Major, &dev.Minor, access)
 		}
 	}
 
 	if len(e.NetDevices) > 0 {
-		// specgen is currently missing functionality to set Linux NetDevices,
-		// so we use a locally rolled function for now.
 		for _, dev := range e.NetDevices {
-			specgenAddLinuxNetDevice(&specgen, dev.HostInterfaceName, (&LinuxNetDevice{dev}).toOCI())
+			editor.SetLinuxNetDevice(dev.HostInterfaceName, (&LinuxNetDevice{dev}).toOCI())
 		}
 	}
 
 	if len(e.Mounts) > 0 {
 		for _, m := range e.Mounts {
-			specgen.RemoveMount(m.ContainerPath)
-			specgen.AddMount((&Mount{m}).toOCI())
+			mnt := &Mount{m}
+
+			editor.RemoveMount(m.ContainerPath)
+
+			if !specHasIDMappingNamespace(spec) {
+				editor.AddMount(mnt.toOCI())
+			} else {
+				editor.AddMount(mnt.toOCI(withIDMapForBindMount()))
+			}
 		}
-		sortMounts(&specgen)
+		sortMounts(editor)
 	}
 
 	for _, h := range e.Hooks {
 		ociHook := (&Hook{h}).toOCI()
 		switch h.HookName {
 		case PrestartHook:
-			specgen.AddPreStartHook(ociHook)
+			editor.AddPreStartHook(ociHook)
 		case PoststartHook:
-			specgen.AddPostStartHook(ociHook)
+			editor.AddPostStartHook(ociHook)
 		case PoststopHook:
-			specgen.AddPostStopHook(ociHook)
-			// TODO: Maybe runtime-tools/generate should be updated with these...
+			editor.AddPostStopHook(ociHook)
 		case CreateRuntimeHook:
-			ensureOCIHooks(spec)
-			spec.Hooks.CreateRuntime = append(spec.Hooks.CreateRuntime, ociHook)
+			editor.AddCreateRuntimeHook(ociHook)
 		case CreateContainerHook:
-			ensureOCIHooks(spec)
-			spec.Hooks.CreateContainer = append(spec.Hooks.CreateContainer, ociHook)
+			editor.AddCreateContainerHook(ociHook)
 		case StartContainerHook:
-			ensureOCIHooks(spec)
-			spec.Hooks.StartContainer = append(spec.Hooks.StartContainer, ociHook)
+			editor.AddStartContainerHook(ociHook)
 		default:
 			return fmt.Errorf("unknown hook name %q", h.HookName)
 		}
 	}
 
 	if e.IntelRdt != nil {
-		// The specgen is missing functionality to set all parameters so we
-		// just piggy-back on it to initialize all structs and the copy over.
-		specgen.SetLinuxIntelRdtClosID(e.IntelRdt.ClosID)
-		spec.Linux.IntelRdt = (&IntelRdt{e.IntelRdt}).toOCI()
+		editor.SetLinuxIntelRdt((&IntelRdt{e.IntelRdt}).toOCI())
 	}
 
 	for _, additionalGID := range e.AdditionalGIDs {
 		if additionalGID == 0 {
 			continue
 		}
-		specgen.AddProcessAdditionalGid(additionalGID)
+		editor.AddProcessAdditionalGID(additionalGID)
 	}
 
 	return nil
-}
-
-func specgenAddLinuxNetDevice(specgen *ocigen.Generator, hostIf string, netDev *oci.LinuxNetDevice) {
-	if specgen == nil || netDev == nil {
-		return
-	}
-	ensureLinuxNetDevices(specgen.Config)
-	specgen.Config.Linux.NetDevices[hostIf] = *netDev
-}
-
-// Ensure OCI Spec Linux NetDevices map is not nil.
-func ensureLinuxNetDevices(spec *oci.Spec) {
-	if spec.Linux == nil {
-		spec.Linux = &oci.Linux{}
-	}
-	if spec.Linux.NetDevices == nil {
-		spec.Linux.NetDevices = map[string]oci.LinuxNetDevice{}
-	}
 }
 
 // Validate container edits.
@@ -324,6 +321,9 @@ type LinuxNetDevice struct {
 
 // Validate LinuxNetDevice.
 func (d *LinuxNetDevice) Validate() error {
+	if d.LinuxNetDevice == nil {
+		return errors.New("invalid (nil) linux net device")
+	}
 	if d.HostInterfaceName == "" {
 		return errors.New("invalid linux net device, empty HostInterfaceName")
 	}
@@ -348,19 +348,57 @@ func (d *DeviceNode) Validate() error {
 		"p": {},
 	}
 
+	if d.DeviceNode == nil {
+		return errors.New("invalid (nil) device node")
+	}
 	if d.Path == "" {
 		return errors.New("invalid (empty) device path")
 	}
 	if _, ok := validTypes[d.Type]; !ok {
 		return fmt.Errorf("device %q: invalid type %q", d.Path, d.Type)
 	}
-	for _, bit := range d.Permissions {
-		if bit != 'r' && bit != 'w' && bit != 'm' {
-			return fmt.Errorf("device %q: invalid permissions %q",
-				d.Path, d.Permissions)
-		}
+	// NOTE: negative numbers are rejected as -1 is interpreted as a wildcard
+	if d.Major < 0 || d.Minor < 0 {
+		return fmt.Errorf("device %q: invalid (negative) device number %d:%d", d.Path, d.Major, d.Minor)
 	}
+	switch {
+	case d.Permissions == "":
+	case d.Permissions == NoPermissions:
+	case strings.Trim(d.Permissions, "rwm") != "":
+		return fmt.Errorf("device %q: invalid permissions %q",
+			d.Path, d.Permissions)
+	}
+
 	return nil
+}
+
+// DeepCopy a DeviceNode. It returns a copy of the given device node that
+// shares no pointers with it, so that filling in or exporting the copy
+// cannot modify the original (for instance a device node of a cached Spec).
+func (d *DeviceNode) DeepCopy() *DeviceNode {
+	if d == nil {
+		return nil
+	}
+	if d.DeviceNode == nil {
+		return &DeviceNode{}
+	}
+
+	ccdi := *(d.DeviceNode)
+	c := &DeviceNode{&ccdi}
+
+	if d.FileMode != nil {
+		mode := *d.FileMode
+		c.FileMode = &mode
+	}
+	if d.UID != nil {
+		uid := *d.UID
+		c.UID = &uid
+	}
+	if d.GID != nil {
+		gid := *d.GID
+		c.GID = &gid
+	}
+	return c
 }
 
 // Hook is a CDI Spec Hook wrapper, used for validating hooks.
@@ -370,6 +408,9 @@ type Hook struct {
 
 // Validate a hook.
 func (h *Hook) Validate() error {
+	if h.Hook == nil {
+		return errors.New("invalid (nil) hook")
+	}
 	if _, ok := validHookNames[h.HookName]; !ok {
 		return fmt.Errorf("invalid hook name %q", h.HookName)
 	}
@@ -389,6 +430,9 @@ type Mount struct {
 
 // Validate a mount.
 func (m *Mount) Validate() error {
+	if m.Mount == nil {
+		return errors.New("invalid (nil) mount")
+	}
 	if m.HostPath == "" {
 		return errors.New("invalid mount, empty host path")
 	}
@@ -406,13 +450,18 @@ type IntelRdt struct {
 
 // ValidateIntelRdt validates the IntelRdt configuration.
 //
-// Deprecated: ValidateIntelRdt is deprecated use IntelRdt.Validate() instead.
+// Deprecated: use [*IntelRdt.Validate] instead.
+//
+//go:fix inline
 func ValidateIntelRdt(i *cdi.IntelRdt) error {
 	return (&IntelRdt{i}).Validate()
 }
 
 // Validate validates the IntelRdt configuration.
 func (i *IntelRdt) Validate() error {
+	if i.IntelRdt == nil {
+		return nil
+	}
 	// ClosID must be a valid Linux filename. Exception: "/" refers to the root CLOS.
 	switch c := i.ClosID; {
 	case c == "/":
@@ -422,19 +471,11 @@ func (i *IntelRdt) Validate() error {
 	return nil
 }
 
-// Ensure OCI Spec hooks are not nil so we can add hooks.
-func ensureOCIHooks(spec *oci.Spec) {
-	if spec.Hooks == nil {
-		spec.Hooks = &oci.Hooks{}
-	}
-}
-
 // sortMounts sorts the mounts in the given OCI Spec.
-func sortMounts(specgen *ocigen.Generator) {
-	mounts := specgen.Mounts()
-	specgen.ClearMounts()
+func sortMounts(editor ociedit.SpecEditor) {
+	mounts := editor.Mounts()
 	sort.Stable(orderedMounts(mounts))
-	specgen.Config.Mounts = mounts
+	editor.SetMounts(mounts)
 }
 
 // orderedMounts defines how to sort an OCI Spec Mount slice.
@@ -464,4 +505,24 @@ func (m orderedMounts) Swap(i, j int) {
 // parts returns the number of parts in the destination of a mount. Used in sorting.
 func (m orderedMounts) parts(i int) int {
 	return strings.Count(filepath.Clean(m[i].Destination), string(os.PathSeparator))
+}
+
+// specHasIDMappingNamespace returns true if the OCI Spec has a Linux UserNamespace
+// together with both UID and GID mappings. A user namespace lacking either
+// mapping (for instance one set up for a pod sharing its process namespace)
+// can't reliably be used for idmapped mounts: runc rejects idmapped mounts
+// unless both mappings are present.
+func specHasIDMappingNamespace(spec *oci.Spec) bool {
+	if spec == nil || spec.Linux == nil {
+		return false
+	}
+	if len(spec.Linux.UIDMappings) == 0 || len(spec.Linux.GIDMappings) == 0 {
+		return false
+	}
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == oci.UserNamespace {
+			return true
+		}
+	}
+	return false
 }
