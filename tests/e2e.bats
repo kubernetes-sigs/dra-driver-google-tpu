@@ -77,6 +77,26 @@ tpu_prefixed_uuids() {
   slice_uuids "$1" | tr ' ' '\n' | grep -c '^tpu-'
 }
 
+# slice_device_taints NODE DEVICE lists the taints published on a device.
+slice_device_taints() {
+  kubectl get resourceslice \
+    -o jsonpath="{range .items[?(@.spec.nodeName=='$1')].spec.devices[?(@.name=='$2')].taints[*]}{.key}={.value}:{.effect}{end}"
+}
+
+# plugin_published NODE counts the startup publish of the node's current plugin
+# pod, which comes after it has enumerated the devices.
+plugin_published() {
+  kubectl logs --namespace "$NAMESPACE" "$(plugin_pod_on "$1")" -c "$PLUGIN_CONTAINER" |
+    grep -c "Published resourceslice"
+}
+
+# restore_fake_device NODE INDEX recreates a fake device a test removed, the way
+# create-kind-cluster.sh does.
+restore_fake_device() {
+  "$CONTAINER_TOOL" exec "$1" sh -c \
+    "[ -b /dev/accel$2 ] || { mknod /dev/accel$2 b 100 $2 && chmod 666 /dev/accel$2; }"
+}
+
 # assert_eventually WANT COMMAND... retries until the command prints WANT, then
 # asserts one last time so that a failure reports both values.
 assert_eventually() {
@@ -95,6 +115,7 @@ teardown() {
     dump_debug_info
   fi
   kubectl delete namespace tpu-share --ignore-not-found --wait=false 2>/dev/null || true
+  restore_fake_device "$(tpu_node)" 3 || true
 }
 
 dump_debug_info() {
@@ -278,6 +299,38 @@ dump_debug_info() {
     --set kubeletPlugin.tolerations[1].operator=Exists
   kubectl rollout status "daemonset/$DAEMONSET" --namespace "$NAMESPACE" --timeout=180s
   assert_eventually "" slice_device_allow_multiple_allocations "$(tpu_node)"
+}
+
+@test "an unhealthy chip stays in the resourceslice with a taint" {
+  "$PROJECT_DIR/demo/scripts/install-dra-driver.sh" \
+    --set kubeletPlugin.containers.networkOptimizer.enabled=false \
+    --set kubeletPlugin.containers.logCollector.enabled=false \
+    --set kubeletPlugin.containers.vbarControlAgent.enabled=false \
+    --set kubeletPlugin.tolerations[1].operator=Exists \
+    --set featureGates.DeviceTaintUnhealthy=true
+  kubectl rollout status "daemonset/$DAEMONSET" --namespace "$NAMESPACE" --timeout=180s
+
+  # A device removed before the new plugin enumerates them is not unhealthy but
+  # unknown to it.
+  assert_eventually "1" plugin_published "$(tpu_node)"
+  assert_eventually "" slice_device_taints "$(tpu_node)" accel3
+
+  "$CONTAINER_TOOL" exec "$(tpu_node)" rm /dev/accel3
+  assert_eventually "tpu.google.com/unhealthy=true:NoSchedule" slice_device_taints "$(tpu_node)" accel3
+  assert_eventually "accel0 accel1 accel2 accel3" slice_devices "$(tpu_node)"
+  assert_eventually "" slice_device_taints "$(tpu_node)" accel0
+
+  restore_fake_device "$(tpu_node)" 3
+  assert_eventually "" slice_device_taints "$(tpu_node)" accel3
+  assert_eventually "accel0 accel1 accel2 accel3" slice_devices "$(tpu_node)"
+
+  # Restore the default driver configuration before subsequent tests
+  "$PROJECT_DIR/demo/scripts/install-dra-driver.sh" \
+    --set kubeletPlugin.containers.networkOptimizer.enabled=false \
+    --set kubeletPlugin.containers.logCollector.enabled=false \
+    --set kubeletPlugin.containers.vbarControlAgent.enabled=false \
+    --set kubeletPlugin.tolerations[1].operator=Exists
+  kubectl rollout status "daemonset/$DAEMONSET" --namespace "$NAMESPACE" --timeout=180s
 }
 
 # Kept last: it takes the accelerator label away from the node.

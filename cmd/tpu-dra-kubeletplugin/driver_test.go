@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -123,6 +124,65 @@ func TestUnprepareUnknownClaimIsNoop(t *testing.T) {
 	}
 	if unprep["never-prepared"] != nil {
 		t.Errorf("expected nil error for unknown claim, got %v", unprep["never-prepared"])
+	}
+}
+
+func TestPublishedDevices(t *testing.T) {
+	unhealthyTaint := []resourceapi.DeviceTaint{{
+		Key:    "tpu.google.com/unhealthy",
+		Value:  "true",
+		Effect: resourceapi.DeviceTaintEffectNoSchedule,
+	}}
+
+	tests := []struct {
+		name           string
+		taintUnhealthy bool
+		unhealthy      []string
+		// want maps the name of every published device to its taints.
+		want map[string][]resourceapi.DeviceTaint
+	}{
+		{
+			name: "gate off, all healthy",
+			want: map[string][]resourceapi.DeviceTaint{"accel0": nil, "accel1": nil},
+		},
+		{
+			name:      "gate off, unhealthy device is omitted",
+			unhealthy: []string{"accel1"},
+			want:      map[string][]resourceapi.DeviceTaint{"accel0": nil},
+		},
+		{
+			name:           "gate on, all healthy",
+			taintUnhealthy: true,
+			want:           map[string][]resourceapi.DeviceTaint{"accel0": nil, "accel1": nil},
+		},
+		{
+			name:           "gate on, only the unhealthy device is tainted",
+			taintUnhealthy: true,
+			unhealthy:      []string{"accel1"},
+			want:           map[string][]resourceapi.DeviceTaint{"accel0": nil, "accel1": unhealthyTaint},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			allocatable := tpuDeviceState(2, "accel0", "accel1").allocatable
+			for _, name := range tc.unhealthy {
+				allocatable[name].allocatable = false
+			}
+
+			devices := publishedDevices(allocatable, consumableSharesPolicy{enabled: true, unlimited: true}, tc.taintUnhealthy)
+
+			got := map[string][]resourceapi.DeviceTaint{}
+			for _, dev := range devices {
+				got[dev.Name] = dev.Taints
+				if dev.AllowMultipleAllocations == nil || !*dev.AllowMultipleAllocations {
+					t.Errorf("device %s: the sharing policy was not applied", dev.Name)
+				}
+			}
+			if len(devices) != len(tc.want) || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("published devices and taints = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
