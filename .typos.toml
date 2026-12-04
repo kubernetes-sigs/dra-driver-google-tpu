@@ -1,0 +1,13 @@
+# Configuration for https://github.com/crate-ci/typos, run in CI by
+# .github/workflows/typos.yaml.
+
+[files]
+extend-exclude = [
+    "go.mod",
+    "go.sum",
+    "vendor",
+]
+
+[default.extend-words]
+# Accepted alternative spelling of "unparsable".
+unparseable = "unparseable"

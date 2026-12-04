@@ -1,0 +1,20 @@
+name: Typos
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  typos:
+    name: Check for typos
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      name: Checkout code
+
+    - name: Check for typos
+      uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+      with:
+        config: .typos.toml

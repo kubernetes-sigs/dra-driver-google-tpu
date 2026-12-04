@@ -20,3 +20,6 @@ jobs:
 
   e2e:
     uses: ./.github/workflows/e2e.yaml
+
+  typos:
+    uses: ./.github/workflows/typos.yaml

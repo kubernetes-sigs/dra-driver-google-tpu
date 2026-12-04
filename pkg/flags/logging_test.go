@@ -59,11 +59,11 @@ func TestPflagToCLI(t *testing.T) {
 		t.Errorf("name = %q, want log-flush-frequency", f.Names()[0])
 	}
 	// Dashes become underscores and upper-cased for the env var.
-	enver, ok := f.(interface{ GetEnvVars() []string })
+	envGetter, ok := f.(interface{ GetEnvVars() []string })
 	if !ok {
 		t.Fatalf("flag %T does not expose GetEnvVars", f)
 	}
-	env := enver.GetEnvVars()
+	env := envGetter.GetEnvVars()
 	if len(env) != 1 || env[0] != "LOG_FLUSH_FREQUENCY" {
 		t.Errorf("env vars = %v, want [LOG_FLUSH_FREQUENCY]", env)
 	}
