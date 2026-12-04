@@ -45,5 +45,6 @@ if [[ "${MULTI_ARCH:-}" == "true" ]]; then
   done
   docker manifest push "${REGISTRY}/${IMAGE}:${TAG}"
 else
-  "${CONTAINER_TOOL}" push "${REGISTRY}/${IMAGE}:${TAG}"
+  read -r -a container_tool <<< "${CONTAINER_TOOL}"
+  "${container_tool[@]}" push "${REGISTRY}/${IMAGE}:${TAG}"
 fi

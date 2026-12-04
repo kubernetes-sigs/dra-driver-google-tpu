@@ -64,7 +64,8 @@ if [[ "${MULTI_ARCH:-}" == "true" ]]; then
       .
   done
 else
-  DOCKER_BUILDKIT=1 "${CONTAINER_TOOL}" build --pull \
+  read -r -a container_tool <<< "${CONTAINER_TOOL}"
+  DOCKER_BUILDKIT=1 "${container_tool[@]}" build --pull \
     --build-arg "VERSION=${VERSION}" \
     --tag "${REGISTRY}/${IMAGE}:${TAG}" \
     -f "${DOCKERFILE}" \
