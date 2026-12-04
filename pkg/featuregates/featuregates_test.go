@@ -33,6 +33,10 @@ func TestDriverGatesDefaultToDisabled(t *testing.T) {
 		t.Errorf("%s must default to disabled: enabling sharing changes what the driver "+
 			"publishes for every node, so it has to be opted into explicitly", ConsumableShares)
 	}
+	if fg.Enabled(DeviceTaintUnhealthy) {
+		t.Errorf("%s must default to disabled: on a cluster without DRADeviceTaints the taint is "+
+			"dropped and an unhealthy device would look healthy", DeviceTaintUnhealthy)
+	}
 }
 
 func TestRegistryHoldsDriverAndLoggingGates(t *testing.T) {

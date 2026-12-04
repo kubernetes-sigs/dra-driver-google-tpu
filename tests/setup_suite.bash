@@ -27,6 +27,7 @@ function setup_suite {
   # Defines KIND_CLUSTER_NAME, CONTAINER_TOOL and the driver image coordinates.
   source "${PROJECT_DIR}/demo/clusters/kind/scripts/common.sh"
   export CLUSTER_NAME="${KIND_CLUSTER_NAME}"
+  export CONTAINER_TOOL
   if [[ "${CONTAINER_TOOL}" != "docker" ]]; then
     export KIND_EXPERIMENTAL_PROVIDER="${CONTAINER_TOOL}"
   fi
