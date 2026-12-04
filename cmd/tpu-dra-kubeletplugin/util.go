@@ -97,7 +97,7 @@ var (
 	}
 )
 
-// InitEnvOptions contains fields that are required to initiliazing the
+// InitEnvOptions contains fields that are required for initializing the
 // environment variables used by tpu-device-plugin.
 type InitEnvOptions struct {
 	Accelerator         string

@@ -228,7 +228,7 @@ func hash(s string) int64 {
 	return h
 }
 
-// DeviceSpec returns the device spec that inclues list of devices to allocate for a deviceID.
+// DeviceSpec returns the device spec that includes list of devices to allocate for a deviceID.
 func (tm *tpuManager) DeviceNodeContainerEdits(deviceID string) []*cdispec.DeviceNode {
 	deviceNodes := make([]*cdispec.DeviceNode, 0)
 	// default device mount
