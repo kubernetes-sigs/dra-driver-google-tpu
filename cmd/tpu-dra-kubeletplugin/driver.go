@@ -26,12 +26,18 @@ import (
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 	"k8s.io/klog/v2"
+
+	"sigs.k8s.io/dra-driver-google-tpu/pkg/featuregates"
 )
 
 const (
 	// DRA Driver settings.
 	devDirectory     = "/dev"
 	devDirectoryVfio = "/dev/vfio"
+
+	// unhealthyTaintKey is the key of the device taint on an unhealthy TPU when
+	// the DeviceTaintUnhealthy feature gate is enabled.
+	unhealthyTaintKey = DriverName + "/unhealthy"
 )
 
 type driver struct {
@@ -152,14 +158,8 @@ func (d *driver) GatherStateAndPublish(ctx context.Context) error {
 		d.deviceState.Lock()
 		defer d.deviceState.Unlock()
 
-		for _, device := range d.deviceState.allocatable {
-			if device.allocatable {
-				klog.Info("Appending Device", device)
-				dev := device.GetDevice()
-				applyConsumableShares(&dev, d.sharesPolicy)
-				resourceSlice.Devices = append(resourceSlice.Devices, dev)
-			}
-		}
+		resourceSlice.Devices = publishedDevices(d.deviceState.allocatable, d.sharesPolicy,
+			featuregates.Enabled(featuregates.DeviceTaintUnhealthy))
 	}()
 
 	resources := resourceslice.DriverResources{
@@ -172,6 +172,33 @@ func (d *driver) GatherStateAndPublish(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// publishedDevices returns the devices to publish in the ResourceSlice. An
+// unhealthy device is omitted, or published with a taint if taintUnhealthy is
+// set.
+func publishedDevices(allocatable AllocatableDevices, sharesPolicy consumableSharesPolicy, taintUnhealthy bool) []resourceapi.Device {
+	var devices []resourceapi.Device
+	for _, device := range allocatable {
+		if !device.allocatable && !taintUnhealthy {
+			continue
+		}
+		klog.Info("Appending Device", device)
+		dev := device.GetDevice()
+		applyConsumableShares(&dev, sharesPolicy)
+		if !device.allocatable {
+			// NoSchedule rather than NoExecute: a missing device file may be
+			// transient, which does not justify evicting a running workload.
+			// TimeAdded is set by the API server.
+			dev.Taints = append(dev.Taints, resourceapi.DeviceTaint{
+				Key:    unhealthyTaintKey,
+				Value:  "true",
+				Effect: resourceapi.DeviceTaintEffectNoSchedule,
+			})
+		}
+		devices = append(devices, dev)
+	}
+	return devices
 }
 
 // republishSlice waits for channel notification to trigger republishing of slice.
