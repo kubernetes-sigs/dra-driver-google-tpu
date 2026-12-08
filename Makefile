@@ -39,7 +39,9 @@ cmd-%: COMMAND_BUILD_OPTIONS = -o $(PREFIX)/$(*)
 endif
 # Stamp main.version only when VERSION is non-empty so an unversioned build keeps
 # the "unknown" default; validate VERSION so it cannot inject Go -ldflags flags.
-$(CMD_TARGETS): override export VERSION := $(value VERSION)
+# Keep override and export separate for GNU Make 3.81 compatibility.
+override VERSION := $(value VERSION)
+export VERSION
 cmds: $(CMD_TARGETS)
 $(CMD_TARGETS): cmd-%:
 	@if [ -n "$${VERSION:-}" ]; then \
@@ -89,8 +91,8 @@ image-push:
 	demo/scripts/push-driver-image.sh
 
 # Export HELM to push-driver-chart.sh for this target only;
-# override + $(value HELM) avoids recursive Make expansion if HELM is set via env or CLI.
-release: override export HELM := $(value HELM)
+# $(value HELM) avoids recursive Make expansion if HELM is set via env.
+release: export HELM := $(value HELM)
 release:
 	@set -eu; \
 	tag="$${RELEASE_TAG:-$$(git describe --tags --always --dirty)}"; \
