@@ -201,9 +201,15 @@ func TestAcceleratorGen(t *testing.T) {
 			wantErr:     true,
 		},
 		{
+			name:        "valid tpu7x",
+			accelerator: "tpu7x",
+			want:        "tpu7x",
+			wantErr:     false,
+		},
+		{
 			// new-style regex matches but generation is unsupported: #32
 			name:        "unsupported new-style future generation",
-			accelerator: "tpu7x",
+			accelerator: "tpu8x",
 			want:        "",
 			wantErr:     true,
 		},
@@ -331,6 +337,7 @@ func TestWrap(t *testing.T) {
 	}{
 		{name: "v4 cube wraps around", gen: "v4", dims: []int64{4, 4, 4}, want: "true,true,true"},
 		{name: "v5p sub-cube does not wrap", gen: "v5p", dims: []int64{2, 2, 1}, want: "false,false,false"},
+		{name: "tpu7x cube wraps around", gen: "tpu7x", dims: []int64{4, 4, 4}, want: "true,true,true"},
 		{name: "v6e wraps only at the max dim", gen: "v6e", dims: []int64{vlpMaxTopologyDim, 2, vlpMaxTopologyDim}, want: "true,false,true"},
 		{name: "v6e below max does not wrap", gen: "v6e", dims: []int64{2, 2, 2}, want: "false,false,false"},
 		{name: "unknown generation errors", gen: "v99", dims: []int64{4, 4, 4}, wantErr: true},
@@ -365,6 +372,7 @@ func TestConvertAcceleratorType(t *testing.T) {
 		{name: "lite gen is 1 core per chip", gen: "v4lite", dims: []int64{2, 2, 1}, want: "v4lite-4"},
 		{name: "v6e is treated as lite", gen: "v6e", dims: []int64{2, 2, 1}, want: "v6e-4"},
 		{name: "non-lite is 2 cores per chip", gen: "v4", dims: []int64{2, 2, 1}, want: "v4-8"},
+		{name: "tpu7x is 2 cores per chip", gen: "tpu7x", dims: []int64{2, 2, 1}, want: "tpu7x-8"},
 		{name: "invalid topology errors", gen: "v4", dims: []int64{0, 2}, wantErr: true},
 	}
 	for _, tt := range tests {

@@ -18,6 +18,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,7 @@ func TestCreateAndDeleteClaimSpecFile(t *testing.T) {
 
 	devices := PreparedDevices{
 		{Device: kubeletplugin.Device{DeviceName: "dev0"}, ContainerEdits: &cdiapi.ContainerEdits{}},
+		{Device: kubeletplugin.Device{DeviceName: "0000-00-07"}, ContainerEdits: &cdiapi.ContainerEdits{}},
 	}
 	if err := cdi.CreateClaimSpecFile("claim-uid", devices); err != nil {
 		t.Fatalf("CreateClaimSpecFile: %v", err)
@@ -67,6 +69,30 @@ func TestCreateAndDeleteClaimSpecFile(t *testing.T) {
 
 	if countSpecFiles(t, dir) == 0 {
 		t.Fatal("expected a spec file to be written")
+	}
+
+	// Verify the CDI cache loads the spec cleanly and sanitizes hyphenated
+	// device names (e.g. PCI slots) into POSIX-compliant env var names.
+	cache, err := cdiapi.NewCache(cdiapi.WithSpecDirs(dir))
+	if err != nil {
+		t.Fatalf("cdiapi.NewCache: %v", err)
+	}
+	if errs := cache.GetErrors(); len(errs) != 0 {
+		t.Fatalf("CDI cache reported spec errors: %v", errs)
+	}
+	wantEnv := map[string]string{
+		cdiKind + "=claim-uid-dev0":       "TPU_DEVICE_dev0_RESOURCE_CLAIM=claim-uid",
+		cdiKind + "=claim-uid-0000-00-07": "TPU_DEVICE_0000_00_07_RESOURCE_CLAIM=claim-uid",
+	}
+	for qualifiedName, want := range wantEnv {
+		dev := cache.GetDevice(qualifiedName)
+		if dev == nil {
+			t.Errorf("CDI cache missing device %q", qualifiedName)
+			continue
+		}
+		if !slices.Contains(dev.ContainerEdits.Env, want) {
+			t.Errorf("device %q env = %v, want %q", qualifiedName, dev.ContainerEdits.Env, want)
+		}
 	}
 
 	if err := cdi.DeleteClaimSpecFile("claim-uid"); err != nil {

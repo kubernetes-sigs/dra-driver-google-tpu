@@ -52,10 +52,9 @@ func ChipCount(chipCount string) (int, error) {
 	return count, nil
 }
 
-// TPU accelerator type from node label should be in format:
-// "tpu-<gen>-<device/podslice/slice>".
-// We convert it to "<gen>-<# of cores>" for consumption by
-// libtpu, frameworks, etc.
+// convertAcceleratorType formats the accelerator generation and topology into
+// "<gen>-<# of cores>" (e.g. "v6e-8", "tpu7x-8") for consumption by libtpu,
+// frameworks, etc.
 func convertAcceleratorType(tpuGen string, topologyDims []int64) (string, error) {
 	cores, err := numCores(tpuGen, topologyDims)
 	if err != nil {
@@ -73,6 +72,7 @@ func convertAcceleratorType(tpuGen string, topologyDims []int64) (string, error)
 // accelerator: tpu-v5-lite-podslice; return: v5litepod
 // accelerator: tpu-v5p-slice; return: v5p
 // accelerator: tpu-v6e-slice; return: v6e
+// accelerator: tpu7x; return: tpu7x
 // reference: https://docs.cloud.google.com/kubernetes-engine/docs/concepts/plan-tpus#standard
 //
 // The generations it can return, and how to add a new one, are defined by
@@ -218,7 +218,7 @@ func isSingleHost(chipCount int, topologyDims []int64) (bool, error) {
 
 func wrap(tpuGen string, topologyDims []int64) (string, error) {
 	switch tpuGen {
-	case "v3", "v4", "v4lite", "v5p":
+	case "v3", "v4", "v4lite", "v5p", "tpu7x":
 		return wrapVersion(topologyDims), nil
 	case "v5lite", "v5litepod", "v6e":
 		return wrapLitePod(topologyDims), nil
@@ -244,8 +244,12 @@ func wrapLitePod(topologyDims []int64) string {
 	return strings.Join(val, ",")
 }
 
+// isPodslice reports whether accelerator represents a slice architecture rather
+// than a standalone device. Past generations end with "slice" (e.g.
+// tpu-v4-podslice, tpu-v6e-slice), while new-style generations (e.g. tpu7x)
+// match acceleratorRegex without a "slice" suffix.
 func isPodslice(accelerator string) bool {
-	return strings.HasSuffix(accelerator, "slice")
+	return strings.HasSuffix(accelerator, "slice") || acceleratorRegex.MatchString(accelerator)
 }
 
 func cubeOrLarger(topologyDims []int64) bool {
@@ -259,16 +263,21 @@ func cubeOrLarger(topologyDims []int64) bool {
 }
 
 // singleHostTopology returns the topology of a single host TPU with the given
-// number of chips. Nodes that are part of a multi host slice must get their
-// topology from the platform, it cannot be observed locally.
-func singleHostTopology(chipCount int) string {
+// generation and number of chips. Nodes that are part of a multi host slice
+// must get their topology from the platform, it cannot be observed locally.
+//
+// Generations up to v6e trim a trailing unit dimension (e.g. 2x4x1 -> 2x4).
+// TPU7x always uses explicit 3D topologies (e.g. 2x2x1, 1x1x1).
+func singleHostTopology(tpuGen string, chipCount int) string {
 	dims, ok := requestedChipCountToChipsPerDimNumaAligned[chipCount]
 	if !ok {
 		return ""
 	}
-	// Trailing dimensions of a single chip are implicit, 2x4x1 is written 2x4.
-	for len(dims) > 2 && dims[len(dims)-1] == 1 {
-		dims = dims[:len(dims)-1]
+	if tpuGen != "tpu7x" {
+		// Trailing dimensions of a single chip are implicit, 2x4x1 is written 2x4.
+		for len(dims) > 2 && dims[len(dims)-1] == 1 {
+			dims = dims[:len(dims)-1]
+		}
 	}
 	parts := make([]string, 0, len(dims))
 	for _, dim := range dims {

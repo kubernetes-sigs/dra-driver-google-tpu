@@ -18,12 +18,11 @@ package main
 
 import (
 	"fmt"
-	"io/fs"
 	"math/rand"
 	"os"
 	"path"
 	"regexp"
-	"strings"
+	"slices"
 
 	"github.com/google/uuid"
 	resourceapi "k8s.io/api/resource/v1"
@@ -50,10 +49,21 @@ type AllocatableDevice struct {
 	tpuGen      string
 	brand       string
 	allocatable bool
+	// deviceFiles lists the character device file name(s) inside DevDirectory
+	// belonging to this chip (e.g. ["accel0"], ["12"], or ["12", "13"] for
+	// dual-chiplet tpu7x). Empty falls back to []string{name}.
+	deviceFiles []string
 	// Properties of the TPU the chip belongs to, what a claim selects on.
 	accelerator string
 	chipCount   int
 	topology    string
+}
+
+func (d *AllocatableDevice) files() []string {
+	if len(d.deviceFiles) > 0 {
+		return d.deviceFiles
+	}
+	return []string{d.name}
 }
 
 // tpuManager manages google tpu devices.
@@ -61,13 +71,14 @@ type tpuManager struct {
 	DevDirectory string
 	tpuGen       string
 	tpuChipCount int
+	probedChips  []tpuChip
 	nodeLabels   map[string]string
 	envs         map[string]string
 	commonMounts []*cdispec.Mount
 	tpuLogDir    string
 }
 
-func NewTPUManager(nodeLabels map[string]string, devDirectory string) (*tpuManager, error) {
+func NewTPUManager(nodeLabels map[string]string, hardware *tpuHardware) (*tpuManager, error) {
 	accelerator := nodeLabels[AcceleratorLabel]
 	acceleratorCount := nodeLabels[AcceleratorCountLabel]
 	topology := nodeLabels[TopologyLabel]
@@ -86,7 +97,7 @@ func NewTPUManager(nodeLabels map[string]string, devDirectory string) (*tpuManag
 	}
 
 	// Initialize environment variables that will be set in containers requesting TPU resources.
-	// currently only support up to v6e which requires all tpu chips to be allocated to one container
+	// Currently all TPU chips on a node are allocated together to one container.
 	envs, err := InitEnvs(InitEnvOptions{
 		Accelerator:         accelerator,
 		Topology:            topology,
@@ -105,10 +116,18 @@ func NewTPUManager(nodeLabels map[string]string, devDirectory string) (*tpuManag
 	},
 	}
 
+	var devDirectory string
+	var probedChips []tpuChip
+	if hardware != nil {
+		devDirectory = hardware.devDirectory
+		probedChips = hardware.chips
+	}
+
 	return &tpuManager{
 		tpuGen:       tpuGen,
 		DevDirectory: devDirectory,
 		tpuChipCount: chipCount,
+		probedChips:  probedChips,
 		nodeLabels:   nodeLabels,
 		envs:         envs,
 		commonMounts: commonMounts,
@@ -149,16 +168,17 @@ func (d *AllocatableDevice) GetDevice() resourceapi.Device {
 	return device
 }
 
-func (tm *tpuManager) getTpuInfo(i int, f fs.DirEntry) *AllocatableDevice {
-	uuid := tm.generateUUIDs(deviceUUIDSeed(os.Getenv("NODE_NAME"), f.Name()))
+func (tm *tpuManager) getTpuInfo(i int, chip tpuChip) *AllocatableDevice {
+	uuid := tm.generateUUIDs(deviceUUIDSeed(os.Getenv("NODE_NAME"), chip.name))
 	allocatableDevice := &AllocatableDevice{
 		UUID:  uuid,
-		name:  f.Name(),
+		name:  chip.name,
 		index: i,
 		// memoryBytes:   memory.Total, Question?
 		tpuGen:      tm.tpuGen,
 		brand:       "Google",
 		allocatable: true,
+		deviceFiles: slices.Clone(chip.deviceFiles),
 		accelerator: tm.nodeLabels[AcceleratorLabel],
 		chipCount:   tm.tpuChipCount,
 		topology:    tm.nodeLabels[TopologyLabel],
@@ -166,46 +186,58 @@ func (tm *tpuManager) getTpuInfo(i int, f fs.DirEntry) *AllocatableDevice {
 	return allocatableDevice
 }
 
-// Discovers all TPU devices available on the local node by walking tpuManager's devDirectory.
+// Discovers all TPU devices available on the local node. When probeTPUHardware
+// already resolved the physical chips (including PCI-slot grouping for multi-VF
+// generations like tpu7x and filtering of non-TPU VFIO devices), those chips
+// are used directly; otherwise it falls back to scanning DevDirectory.
 func (tm *tpuManager) enumerateAllPossibleTpuDevices() (AllocatableDevices, error) {
 	klog.Info("Enumerating all possible Tpu Devices")
-	// The device naming depends on the kernel interface the chips are bound to,
-	// not on the TPU generation, which may be unknown to this driver.
-	reg := regexp.MustCompile(tpuV4DeviceRegex)
-	if tm.DevDirectory == devDirectoryVfio {
-		reg = regexp.MustCompile(tpuDeviceNumericalRegex)
-	}
-	files, err := os.ReadDir(tm.DevDirectory)
-	if err != nil {
-		return nil, err
+
+	chips := tm.probedChips
+	if len(chips) == 0 {
+		// The device naming depends on the kernel interface the chips are bound to,
+		// not on the TPU generation, which may be unknown to this driver.
+		reg := regexp.MustCompile(tpuV4DeviceRegex)
+		if tm.DevDirectory == devDirectoryVfio {
+			reg = regexp.MustCompile(tpuDeviceNumericalRegex)
+		}
+		files, err := os.ReadDir(tm.DevDirectory)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if f.IsDir() {
+				continue
+			}
+			if reg.MatchString(f.Name()) {
+				chips = append(chips, tpuChip{
+					name:        f.Name(),
+					deviceFiles: []string{f.Name()},
+				})
+			}
+		}
 	}
 
-	allocatableDevices := make(AllocatableDevices)
-	num_devices := 0
-	for _, f := range files {
-		if f.IsDir() {
-			continue
-		}
-		if reg.MatchString(f.Name()) {
-			klog.Infof("Found Google TPU %q\n", f.Name())
-			device := tm.getTpuInfo(num_devices, f)
-			allocatableDevices[device.name] = device
-			num_devices++
-		}
+	allocatableDevices := make(AllocatableDevices, len(chips))
+	for i, chip := range chips {
+		device := tm.getTpuInfo(i, chip)
+		klog.Infof("Found Google TPU %q (device files: %v)", device.name, device.files())
+		allocatableDevices[device.name] = device
 	}
 	// how to handle this gracefully?
-	if num_devices != tm.tpuChipCount {
-		return nil, fmt.Errorf("found %d TPU devices in %s, the node is expected to have %d chips", num_devices, tm.DevDirectory, tm.tpuChipCount)
+	if len(allocatableDevices) != tm.tpuChipCount {
+		return nil, fmt.Errorf("found %d TPU devices in %s, the node is expected to have %d chips", len(allocatableDevices), tm.DevDirectory, tm.tpuChipCount)
 	}
-	klog.Info("Number of devices discovered", num_devices)
+	klog.Info("Number of devices discovered", len(allocatableDevices))
 	return allocatableDevices, nil
 }
 
 // deviceUUIDSeed returns the seed used to derive a chip's UUID. TPUs expose no
 // hardware UUID, so the UUID is derived deterministically from the node name and
-// the chip's device file name (e.g. "accel0" or "0"), which is what identifies a
-// chip on the host and is also the ResourceSlice device name. This makes the
-// UUID unique per chip on a node and stable across plugin restarts.
+// the chip's device name (e.g. "accel0", "0", or PCI slot "0000-00-07" for
+// multi-VF chips), which identifies the chip on the host and is also its
+// ResourceSlice device name. This makes the UUID unique per chip on a node and
+// stable across plugin restarts.
 func deviceUUIDSeed(nodeName, deviceName string) string {
 	return nodeName + "/" + deviceName
 }
@@ -228,17 +260,19 @@ func hash(s string) int64 {
 	return h
 }
 
-// DeviceSpec returns the device spec that includes list of devices to allocate for a deviceID.
-func (tm *tpuManager) DeviceNodeContainerEdits(deviceID string) []*cdispec.DeviceNode {
-	deviceNodes := make([]*cdispec.DeviceNode, 0)
-	// default device mount
-	deviceNodes = append(deviceNodes, &cdispec.DeviceNode{
-		Path:        path.Join(tm.DevDirectory, deviceID),
-		HostPath:    path.Join(tm.DevDirectory, deviceID),
-		Permissions: "mrw",
-	})
-	// Currently v5 & v6 devices have this extra device that needs to be included.
-	if strings.HasPrefix(tm.tpuGen, "v5") || strings.HasPrefix(tm.tpuGen, "v6e") {
+// DeviceNodeContainerEdits returns the CDI device nodes to mount for device.
+func (tm *tpuManager) DeviceNodeContainerEdits(device *AllocatableDevice) []*cdispec.DeviceNode {
+	files := device.files()
+	deviceNodes := make([]*cdispec.DeviceNode, 0, len(files)+1)
+	for _, file := range files {
+		deviceNodes = append(deviceNodes, &cdispec.DeviceNode{
+			Path:        path.Join(tm.DevDirectory, file),
+			HostPath:    path.Join(tm.DevDirectory, file),
+			Permissions: "mrw",
+		})
+	}
+	// VFIO devices (v5, v6e, tpu7x, etc.) require /dev/vfio/vfio to be mounted into the container.
+	if tm.DevDirectory == devDirectoryVfio {
 		deviceNodes = append(deviceNodes, &cdispec.DeviceNode{
 			Path:        path.Join(tm.DevDirectory, defaultDeviceID),
 			HostPath:    path.Join(tm.DevDirectory, defaultDeviceID),

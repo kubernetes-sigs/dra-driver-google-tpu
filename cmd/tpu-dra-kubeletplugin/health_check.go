@@ -19,6 +19,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -62,7 +63,9 @@ func NewTPUHealthChecker(devices AllocatableDevices, state *DeviceState, devDire
 
 	// Cloning the device map to avoid interfering with the device manager
 	for id, d := range devices {
-		hc.devices[id] = *d
+		copied := *d
+		copied.deviceFiles = slices.Clone(d.deviceFiles)
+		hc.devices[id] = copied
 	}
 
 	return hc
@@ -84,14 +87,21 @@ func (hc *TPUHealthChecker) Start() {
 }
 
 func (hc *TPUHealthChecker) deviceExists(deviceId string) bool {
-	_, err := os.Stat(filepath.Join(hc.devDirectory, deviceId))
-	if err == nil {
-		return true
+	files := []string{deviceId}
+	if d, ok := hc.devices[deviceId]; ok && len(d.deviceFiles) > 0 {
+		files = d.deviceFiles
 	}
-	if !os.IsNotExist(err) {
-		klog.Errorf("deviceExists check unexpected error: %v", err)
+	for _, file := range files {
+		_, err := os.Stat(filepath.Join(hc.devDirectory, file))
+		if err == nil {
+			continue
+		}
+		if !os.IsNotExist(err) {
+			klog.Errorf("deviceExists check unexpected error for %s (%s): %v", deviceId, file, err)
+		}
+		return false
 	}
-	return false
+	return true
 }
 
 // monitorDevDir monitors the dev/ directory to see if all the TPU devices are present.

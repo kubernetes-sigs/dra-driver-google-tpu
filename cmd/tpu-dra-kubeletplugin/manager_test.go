@@ -19,10 +19,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
+	cdispec "tags.cncf.io/container-device-interface/specs-go"
 )
 
 // fakeDevDir creates a directory containing the given fake TPU device files.
@@ -136,38 +139,99 @@ func TestGetDeviceTopologyOptional(t *testing.T) {
 }
 
 func TestDeviceNodeContainerEdits(t *testing.T) {
-	v4 := (&tpuManager{DevDirectory: "/dev", tpuGen: "v4"}).DeviceNodeContainerEdits("accel0")
-	if len(v4) != 1 {
-		t.Errorf("v4: expected 1 device node, got %d", len(v4))
+	node := func(p string) *cdispec.DeviceNode {
+		return &cdispec.DeviceNode{Path: p, HostPath: p, Permissions: "mrw"}
+	}
+	tests := []struct {
+		name   string
+		tm     *tpuManager
+		device *AllocatableDevice
+		want   []*cdispec.DeviceNode
+	}{
+		{
+			name:   "v4 accel device",
+			tm:     &tpuManager{DevDirectory: "/dev"},
+			device: &AllocatableDevice{name: "accel0"},
+			want:   []*cdispec.DeviceNode{node("/dev/accel0")},
+		},
+		{
+			name:   "v6e single-VF device includes vfio control node",
+			tm:     &tpuManager{DevDirectory: devDirectoryVfio},
+			device: &AllocatableDevice{name: "0"},
+			want:   []*cdispec.DeviceNode{node("/dev/vfio/0"), node("/dev/vfio/vfio")},
+		},
+		{
+			name: "tpu7x dual-VF chip mounts both VFIO groups and control node",
+			tm:   &tpuManager{DevDirectory: devDirectoryVfio},
+			device: &AllocatableDevice{
+				name:        "0000-00-07",
+				deviceFiles: []string{"12", "13"},
+			},
+			want: []*cdispec.DeviceNode{node("/dev/vfio/12"), node("/dev/vfio/13"), node("/dev/vfio/vfio")},
+		},
 	}
 
-	v6e := (&tpuManager{DevDirectory: "/dev", tpuGen: "v6e"}).DeviceNodeContainerEdits("0")
-	if len(v6e) != 2 {
-		t.Errorf("v6e: expected 2 device nodes (incl. %s), got %d", defaultDeviceID, len(v6e))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.tm.DeviceNodeContainerEdits(tt.device)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("DeviceNodeContainerEdits(%q) = %+v, want %+v", tt.device.name, got, tt.want)
+			}
+		})
 	}
 }
 
 func TestEnumerateAllPossibleTpuDevices(t *testing.T) {
-	dir := t.TempDir()
-	// v4-style naming (accelN) is matched outside the vfio directory.
-	for _, name := range []string{"accel0", "accel1", "not-a-device"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte{}, 0600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
+	t.Run("fallback directory scan matches accel devices", func(t *testing.T) {
+		dir := fakeDevDir(t, "accel0", "accel1", "not-a-device")
+		tm := &tpuManager{DevDirectory: dir, tpuChipCount: 2, tpuGen: "v4"}
+
+		devices, err := tm.enumerateAllPossibleTpuDevices()
+		if err != nil {
+			t.Fatalf("enumerateAllPossibleTpuDevices: %v", err)
 		}
-	}
-	tm := &tpuManager{DevDirectory: dir, tpuChipCount: 2, tpuGen: "v4"}
+		if len(devices) != 2 {
+			t.Errorf("expected 2 matched devices, got %d", len(devices))
+		}
+	})
 
-	devices, err := tm.enumerateAllPossibleTpuDevices()
-	if err != nil {
-		t.Fatalf("enumerateAllPossibleTpuDevices: %v", err)
-	}
-	if len(devices) != 2 {
-		t.Errorf("expected 2 matched devices, got %d", len(devices))
-	}
+	t.Run("probed multi-VF chips are used directly", func(t *testing.T) {
+		t.Setenv("NODE_NAME", "tpu7x-node")
+		tm := &tpuManager{
+			DevDirectory: devDirectoryVfio,
+			tpuGen:       "tpu7x",
+			tpuChipCount: 2,
+			probedChips: []tpuChip{
+				{name: "0000-00-07", deviceFiles: []string{"12", "13"}},
+				{name: "0000-00-08", deviceFiles: []string{"14", "15"}},
+			},
+			nodeLabels: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				AcceleratorCountLabel: "2",
+				TopologyLabel:         "1x2x1",
+			},
+		}
 
-	// Count mismatch is an error.
-	tmBad := &tpuManager{DevDirectory: dir, tpuChipCount: 3, tpuGen: "v4"}
-	if _, err := tmBad.enumerateAllPossibleTpuDevices(); err == nil {
-		t.Error("expected error when discovered count != expected chip count")
-	}
+		devices, err := tm.enumerateAllPossibleTpuDevices()
+		if err != nil {
+			t.Fatalf("enumerateAllPossibleTpuDevices: %v", err)
+		}
+		if len(devices) != 2 {
+			t.Fatalf("got %d devices, want 2", len(devices))
+		}
+		if !slices.Equal(devices["0000-00-07"].files(), []string{"12", "13"}) {
+			t.Errorf("chip 0000-00-07 files = %v, want [12 13]", devices["0000-00-07"].files())
+		}
+		if !slices.Equal(devices["0000-00-08"].files(), []string{"14", "15"}) {
+			t.Errorf("chip 0000-00-08 files = %v, want [14 15]", devices["0000-00-08"].files())
+		}
+	})
+
+	t.Run("count mismatch errors", func(t *testing.T) {
+		dir := fakeDevDir(t, "accel0", "accel1")
+		tmBad := &tpuManager{DevDirectory: dir, tpuChipCount: 3, tpuGen: "v4"}
+		if _, err := tmBad.enumerateAllPossibleTpuDevices(); err == nil {
+			t.Error("expected error when discovered count != expected chip count")
+		}
+	})
 }

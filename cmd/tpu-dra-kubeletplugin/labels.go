@@ -98,6 +98,9 @@ func parseTpuEnv(raw string) map[string]string {
 func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 	accelType := envMap["ACCELERATOR_TYPE"]
 	if accelType == "" {
+		accelType = envMap["TPU_ACCELERATOR_TYPE"]
+	}
+	if accelType == "" {
 		accelType = envMap["TYPE"]
 	}
 	if accelType == "" {
@@ -116,6 +119,8 @@ func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 		accelerator = "tpu-v5p-slice"
 	case strings.HasPrefix(accelTypeLower, "v6e"):
 		accelerator = "tpu-v6e-slice"
+	case strings.HasPrefix(accelTypeLower, "tpu7x"), strings.HasPrefix(accelTypeLower, "v7x"):
+		accelerator = "tpu7x"
 	case strings.HasPrefix(accelTypeLower, "v4"):
 		accelerator = "tpu-v4-podslice"
 	case strings.HasPrefix(accelTypeLower, "v3"):
@@ -124,9 +129,13 @@ func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 		accelerator = accelTypeLower // fallback
 	}
 
-	// Determine chip count from CHIPS_PER_HOST_BOUNDS product
+	// Determine chip count from CHIPS_PER_HOST_BOUNDS product.
 	chipCount := "4" // default fallback
-	if chipsBounds, exists := envMap["CHIPS_PER_HOST_BOUNDS"]; exists {
+	chipsBounds := envMap["CHIPS_PER_HOST_BOUNDS"]
+	if chipsBounds == "" {
+		chipsBounds = envMap["TPU_CHIPS_PER_HOST_BOUNDS"]
+	}
+	if chipsBounds != "" {
 		parts := strings.Split(chipsBounds, ",")
 		product := 1
 		for _, part := range parts {
@@ -138,10 +147,19 @@ func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 		chipCount = strconv.Itoa(product)
 	}
 
-	// Determine topology
+	// Determine topology.
 	topology := envMap["TOPOLOGY"]
 	if topology == "" {
-		topology = "2x2" // default fallback
+		topology = envMap["TPU_TOPOLOGY"]
+	}
+	if topology == "" {
+		tpuGen, _ := AcceleratorGen(accelerator)
+		if count, err := strconv.Atoi(chipCount); err == nil {
+			topology = singleHostTopology(tpuGen, count)
+		}
+		if topology == "" {
+			topology = "2x2" // default fallback
+		}
 	}
 
 	return map[string]string{
@@ -328,15 +346,19 @@ func completeLabelsFromHardware(labels map[string]string, hardware *tpuHardware)
 	}
 
 	// Cross-check against the generation read from the PCI id (see
-	// tpuGenerationFromPCIIDs in hardware.go), when the hardware could tell it.
-	if hardware.generation != "" && labels[AcceleratorLabel] != "" {
-		if gen, err := AcceleratorGen(labels[AcceleratorLabel]); err == nil && gen != hardware.generation {
-			klog.Warningf("Node is labeled with accelerator %q (generation %s) but its PCI id says generation %s", labels[AcceleratorLabel], gen, hardware.generation)
+	// tpuFamilyFromPCIIDs in hardware.go), when the hardware could tell it.
+	tpuGen := hardware.generation
+	if labels[AcceleratorLabel] != "" {
+		if gen, err := AcceleratorGen(labels[AcceleratorLabel]); err == nil {
+			if hardware.generation != "" && gen != hardware.generation {
+				klog.Warningf("Node is labeled with accelerator %q (generation %s) but its PCI id says generation %s", labels[AcceleratorLabel], gen, hardware.generation)
+			}
+			tpuGen = gen
 		}
 	}
 
 	if labels[TopologyLabel] == "" {
-		if topology := singleHostTopology(hardware.chipCount); topology != "" {
+		if topology := singleHostTopology(tpuGen, hardware.chipCount); topology != "" {
 			klog.Infof("Assuming the single host topology %s for %d TPU chips", topology, hardware.chipCount)
 			labels[TopologyLabel] = topology
 		}

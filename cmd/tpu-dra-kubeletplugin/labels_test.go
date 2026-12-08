@@ -166,6 +166,24 @@ func TestIsSingleHostNode(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "single-host tpu7x: 4 chips, 2x2x1 topology",
+			labels: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				TopologyLabel:         "2x2x1",
+				AcceleratorCountLabel: "4",
+			},
+			want: true,
+		},
+		{
+			name: "multi-host tpu7x: 4 chips of a 4x4x4 slice",
+			labels: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				TopologyLabel:         "4x4x4",
+				AcceleratorCountLabel: "4",
+			},
+			want: false,
+		},
+		{
 			name: "single-host podslice: 8 chips, 2x4 topology",
 			labels: map[string]string{
 				AcceleratorLabel:      "tpu-v5-lite-podslice",
@@ -529,6 +547,44 @@ func TestMapTpuEnvToLabels(t *testing.T) {
 				AcceleratorLabel:      "tpu-v5p-slice",
 				AcceleratorCountLabel: "4",
 				TopologyLabel:         "2x2",
+				ICIResiliency:         "",
+			},
+		},
+		{
+			name: "tpu7x via GCE TPU_* keys",
+			envMap: map[string]string{
+				"TPU_ACCELERATOR_TYPE":      "tpu7x-8",
+				"TPU_CHIPS_PER_HOST_BOUNDS": "2,2,1",
+				"TPU_TOPOLOGY":              "2x2x1",
+				"ENABLE_ICI_RESILIENCY":     "true",
+			},
+			want: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				AcceleratorCountLabel: "4",
+				TopologyLabel:         "2x2x1",
+				ICIResiliency:         "true",
+			},
+		},
+		{
+			name:   "tpu7x via v7x alias with default 3D topology",
+			envMap: map[string]string{"ACCELERATOR_TYPE": "v7x-8"},
+			want: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				AcceleratorCountLabel: "4",
+				TopologyLabel:         "2x2x1",
+				ICIResiliency:         "",
+			},
+		},
+		{
+			name: "tpu7x 1-chip defaults to 1x1x1 topology",
+			envMap: map[string]string{
+				"TPU_ACCELERATOR_TYPE":      "tpu7x-2",
+				"TPU_CHIPS_PER_HOST_BOUNDS": "1,1,1",
+			},
+			want: map[string]string{
+				AcceleratorLabel:      "tpu7x",
+				AcceleratorCountLabel: "1",
+				TopologyLabel:         "1x1x1",
 				ICIResiliency:         "",
 			},
 		},

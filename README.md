@@ -348,10 +348,10 @@ node has a TPU and stays idle when it has none.
 
 The driver probes the host for TPU chips: generations up to v4 expose one
 `/dev/accel<n>` device per chip, later ones are bound to `vfio-pci` and expose
-one `/dev/vfio/<iommu group>` device per chip, which the driver tells apart from
-other VFIO devices by the Google PCI vendor id. The number of chips, the device
-directory and, for a single host TPU, the topology are therefore read from the
-hardware and never have to be labeled.
+one or more `/dev/vfio/<iommu group>` devices per chip, which the driver tells
+apart from other VFIO devices by the Google PCI vendor id. The number of chips,
+the device directory and, for a single host TPU, the topology are therefore read
+from the hardware and never have to be labeled.
 
 The accelerator type cannot be observed locally. It is resolved from the first
 source that knows about it, in this order:
