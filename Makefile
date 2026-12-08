@@ -16,7 +16,6 @@ CONTAINER_TOOL ?= docker
 MKDIR    ?= mkdir
 TR       ?= tr
 DIST_DIR ?= $(CURDIR)/dist
-RELEASE_TAG ?= $(shell git describe --tags --always --dirty)
 HELM ?= go run helm.sh/helm/v3/cmd/helm@v3.20.1
 
 # golangci-lint is pinned and installed per version under bin/, so CI and
@@ -44,15 +43,21 @@ binaries: cmds
 ifneq ($(PREFIX),)
 cmd-%: COMMAND_BUILD_OPTIONS = -o $(PREFIX)/$(*)
 endif
-# Stamp main.version only when VERSION is set, so an unversioned build keeps
-# the "unknown" default instead of an empty string.
-ifneq ($(VERSION),)
-VERSION_LDFLAGS = -X main.version=$(VERSION)
-endif
+# Stamp main.version only when VERSION is non-empty so an unversioned build keeps
+# the "unknown" default; validate VERSION so it cannot inject Go -ldflags flags.
+# Keep override and export separate for GNU Make 3.81 compatibility.
+override VERSION := $(value VERSION)
+export VERSION
 cmds: $(CMD_TARGETS)
 $(CMD_TARGETS): cmd-%:
+	@if [ -n "$${VERSION:-}" ]; then \
+		LC_ALL=C; export LC_ALL; \
+		case "$${VERSION}" in \
+			-*|*[![:alnum:]._+-]*) printf 'error: invalid VERSION: %s\n' "$${VERSION}" >&2; exit 1 ;; \
+		esac; \
+	fi
 	CGO_LDFLAGS_ALLOW='-Wl,--unresolved-symbols=ignore-in-object-files' GOOS=$(GOOS) \
-		go build -ldflags "-s -w $(VERSION_LDFLAGS)" $(COMMAND_BUILD_OPTIONS) $(MODULE)/cmd/$(*)
+		go build -ldflags "-s -w$${VERSION:+ -X main.version=$${VERSION}}" $(COMMAND_BUILD_OPTIONS) $(MODULE)/cmd/$(*)
 
 build:
 	GOOS=$(GOOS) go build ./...
@@ -99,13 +104,19 @@ coverage: test
 	cat $(COVERAGE_FILE) | grep -v "_mock.go" > $(COVERAGE_FILE).no-mocks
 	go tool cover -func=$(COVERAGE_FILE).no-mocks
 
+.PHONY: image-build image-push release
 image-build:
-	REGISTRY=$(REGISTRY) TAG=$(TAG) demo/scripts/build-driver-image.sh
+	demo/scripts/build-driver-image.sh
 
 image-push:
-	REGISTRY=$(REGISTRY) TAG=$(TAG) demo/scripts/push-driver-image.sh
+	demo/scripts/push-driver-image.sh
 
+# Export HELM to push-driver-chart.sh for this target only;
+# $(value HELM) avoids recursive Make expansion if HELM is set via env.
+release: export HELM := $(value HELM)
 release:
-	REGISTRY=$(REGISTRY) TAG=$(RELEASE_TAG) MULTI_ARCH=true demo/scripts/build-driver-image.sh
-	REGISTRY=$(REGISTRY) TAG=$(RELEASE_TAG) MULTI_ARCH=true demo/scripts/push-driver-image.sh
-	REGISTRY=$(REGISTRY) TAG=$(RELEASE_TAG) HELM="$(HELM)"  demo/scripts/push-driver-chart.sh
+	@set -eu; \
+	tag="$${RELEASE_TAG:-$$(git describe --tags --always --dirty)}"; \
+	TAG="$${tag}" VERSION="$${tag}" MULTI_ARCH=true demo/scripts/build-driver-image.sh; \
+	TAG="$${tag}" MULTI_ARCH=true demo/scripts/push-driver-image.sh; \
+	TAG="$${tag}" demo/scripts/push-driver-chart.sh

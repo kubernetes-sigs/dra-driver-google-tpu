@@ -21,7 +21,7 @@ WORKDIR /build
 COPY . .
 
 RUN mkdir /artifacts
-RUN make PREFIX=/artifacts VERSION="${VERSION}" cmds
+RUN VERSION="${VERSION}" make PREFIX=/artifacts cmds
 
 FROM gcr.io/distroless/base:latest
 
