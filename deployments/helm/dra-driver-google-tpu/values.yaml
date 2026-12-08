@@ -120,6 +120,8 @@ kubeletPlugin:
     logCollector:
       enabled: true
       image: "gcr.io/gke-release/gke-distroless/bash:gke_distroless_20250807.00_p0@sha256:4de2c75a1f363c26c4f74bdd702d313410267c464a059b4fa32ac5d4cf10aba9"
+    # Set enabled: false on host images that already run vbar-control-agent
+    # natively on :8353 (e.g. ubuntu-accel-2404-amd64-tpu-tpu7x).
     vbarControlAgent:
       enabled: true
       image: "gcr.io/gke-release/vbar_control_agent@sha256:631a35b6cc0638b3eed328ccea240199043dcfe4bed69c7cfc3d98752faa23fb"
