@@ -69,10 +69,10 @@ func (s *DeviceState) logDir() string {
 	return libtpuLogDir
 }
 
-func NewDeviceState(config *Config, nodeLabels map[string]string, devDir string, publishChan chan interface{}, sharesPolicy consumableSharesPolicy) (*DeviceState, error) {
+func NewDeviceState(config *Config, nodeLabels map[string]string, hardware *tpuHardware, publishChan chan interface{}, sharesPolicy consumableSharesPolicy) (*DeviceState, error) {
 	klog.Info("Creating new DeviceState")
 
-	tm, err := NewTPUManager(nodeLabels, devDir)
+	tm, err := NewTPUManager(nodeLabels, hardware)
 	if err != nil {
 		return nil, fmt.Errorf("error creating the TPU manager: %w", err)
 	}
@@ -139,6 +139,20 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 	preparedClaims := checkpoint.V1.PreparedClaims
 	if restoredDevices := preparedClaims[claimUID]; restoredDevices != nil {
 		klog.Infof("restoring claim %v from checkpoint", claimUID)
+		// Refresh container edits from currently probed devices in case
+		// ephemeral IOMMU group numbers shifted across a reboot or VFIO rebind
+		// while the PCI-slot device names stayed the same.
+		if s.tm != nil {
+			for _, pd := range restoredDevices {
+				if dev, ok := s.allocatable[pd.DeviceName]; ok {
+					pd.ContainerEdits = &cdiapi.ContainerEdits{
+						ContainerEdits: &cdispec.ContainerEdits{
+							DeviceNodes: s.tm.DeviceNodeContainerEdits(dev),
+						},
+					}
+				}
+			}
+		}
 		if err := s.cdi.CreateClaimSpecFile(claimUID, restoredDevices); err != nil {
 			return nil, fmt.Errorf("unable to recreate CDI spec file for claim %v from checkpoint: %w", claimUID, err)
 		}
@@ -293,7 +307,7 @@ func (s *DeviceState) getDeviceContainerEdits(results []resourceapi.DeviceReques
 	perDeviceEdits := make(PerDeviceCDIContainerEdits)
 
 	for _, result := range results {
-		deviceNodes := s.tm.DeviceNodeContainerEdits(result.Device)
+		deviceNodes := s.tm.DeviceNodeContainerEdits(s.allocatable[result.Device])
 		edits := &cdispec.ContainerEdits{
 			DeviceNodes: deviceNodes,
 		}

@@ -69,7 +69,12 @@ CPU_MACHINE_TYPE="${CPU_MACHINE_TYPE:-e2-standard-8}"
 # v6e capacity is scarce -- ct6e-standard-1t is far easier to obtain.
 # https://docs.cloud.google.com/tpu/docs/create-instance-compute
 TPU_MACHINE_TYPE="${TPU_MACHINE_TYPE:-ct6e-standard-1t}"
-TPU_IMAGE_FAMILY="${TPU_IMAGE_FAMILY:-ubuntu-accel-2204-amd64-tpu-v5e-v5p-v6e}"
+if [[ -z "${TPU_IMAGE_FAMILY:-}" ]]; then
+    case "${TPU_MACHINE_TYPE}" in
+        tpu7x-*) TPU_IMAGE_FAMILY="ubuntu-accel-2404-amd64-tpu-tpu7x" ;;
+        *)       TPU_IMAGE_FAMILY="ubuntu-accel-2204-amd64-tpu-v5e-v5p-v6e" ;;
+    esac
+fi
 TPU_IMAGE_PROJECT="${TPU_IMAGE_PROJECT:-ubuntu-os-accelerator-images}"
 
 API_SOURCE_RANGE="${API_SOURCE_RANGE:-0.0.0.0/0}"
@@ -510,6 +515,7 @@ kubectl get nodes -o custom-columns='NAME:.metadata.name,PODCIDR:.spec.podCIDR,P
 # host and no cloud controller labels the node here, so it comes from the machine
 # type. It is set for the whole DaemonSet: nodes without a TPU stay idle.
 case "${TPU_MACHINE_TYPE}" in
+    tpu7x-*) TPU_ACCELERATOR=tpu7x ;;
     ct6e-*) TPU_ACCELERATOR=tpu-v6e-slice ;;
     ct5lp-*) TPU_ACCELERATOR=tpu-v5-lite-podslice ;;
     ct5p-*) TPU_ACCELERATOR=tpu-v5p-slice ;;
@@ -517,9 +523,15 @@ case "${TPU_MACHINE_TYPE}" in
     *) echo "ERROR: unknown accelerator type for ${TPU_MACHINE_TYPE}; add it here" >&2; exit 1 ;;
 esac
 
+DRIVER_HELM_ARGS=(--set kubeletPlugin.tpu.accelerator="${TPU_ACCELERATOR}")
+if [[ "${TPU_IMAGE_FAMILY}" == "ubuntu-accel-2404-amd64-tpu-tpu7x" ]]; then
+    # ubuntu-accel-2404-amd64-tpu-tpu7x natively runs snap.vbarcontrolagent on
+    # :8353; running the hostNetwork vbar-control-agent sidecar would collide.
+    DRIVER_HELM_ARGS+=(--set kubeletPlugin.containers.vbarControlAgent.enabled=false)
+fi
+
 log "Installing the TPU DRA driver for ${TPU_ACCELERATOR}"
-( cd "${PROJECT_DIR}" && ./demo/scripts/install-dra-driver.sh \
-    --set kubeletPlugin.tpu.accelerator="${TPU_ACCELERATOR}" )
+( cd "${PROJECT_DIR}" && ./demo/scripts/install-dra-driver.sh "${DRIVER_HELM_ARGS[@]}" )
 
 log "Cluster state"
 kubectl get nodes -o wide

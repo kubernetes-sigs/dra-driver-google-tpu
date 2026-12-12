@@ -520,7 +520,7 @@ func TestPrepareRestoredClaimFailsWhenClaimSpecCannotBeRecreated(t *testing.T) {
 // newDeviceStateFixture builds a devDir with two accel-style character device
 // files and a Config whose DriverPluginPath exists, so NewDeviceState can
 // enumerate exactly two chips and run its checkpoint manager.
-func newDeviceStateFixture(t *testing.T) (*Config, map[string]string, string) {
+func newDeviceStateFixture(t *testing.T) (*Config, map[string]string, *tpuHardware) {
 	t.Helper()
 	devDir := t.TempDir()
 	for _, name := range []string{"accel0", "accel1"} {
@@ -540,13 +540,13 @@ func newDeviceStateFixture(t *testing.T) (*Config, map[string]string, string) {
 		AcceleratorCountLabel: "2",
 		TopologyLabel:         "2x2",
 	}
-	return config, labels, devDir
+	return config, labels, &tpuHardware{devDirectory: devDir}
 }
 
 func TestNewDeviceState(t *testing.T) {
-	config, labels, devDir := newDeviceStateFixture(t)
+	config, labels, hardware := newDeviceStateFixture(t)
 
-	state, err := NewDeviceState(config, labels, devDir, make(chan interface{}, 1), consumableSharesPolicy{})
+	state, err := NewDeviceState(config, labels, hardware, make(chan interface{}, 1), consumableSharesPolicy{})
 	if err != nil {
 		t.Fatalf("NewDeviceState: %v", err)
 	}
@@ -573,10 +573,10 @@ func TestNewDeviceState(t *testing.T) {
 // When a checkpoint already exists, NewDeviceState must reuse it and leave the
 // stored PreparedClaims intact rather than overwriting with a fresh checkpoint.
 func TestNewDeviceStateReusesExistingCheckpoint(t *testing.T) {
-	config, labels, devDir := newDeviceStateFixture(t)
+	config, labels, hardware := newDeviceStateFixture(t)
 
 	// First call creates the checkpoint.
-	state, err := NewDeviceState(config, labels, devDir, make(chan interface{}, 1), consumableSharesPolicy{})
+	state, err := NewDeviceState(config, labels, hardware, make(chan interface{}, 1), consumableSharesPolicy{})
 	if err != nil {
 		t.Fatalf("NewDeviceState (first): %v", err)
 	}
@@ -589,7 +589,7 @@ func TestNewDeviceStateReusesExistingCheckpoint(t *testing.T) {
 	}
 
 	// Second call must take the reuse branch, not clobber the checkpoint.
-	if _, err = NewDeviceState(config, labels, devDir, make(chan interface{}, 1), consumableSharesPolicy{}); err != nil {
+	if _, err = NewDeviceState(config, labels, hardware, make(chan interface{}, 1), consumableSharesPolicy{}); err != nil {
 		t.Fatalf("NewDeviceState (reuse): %v", err)
 	}
 
@@ -644,4 +644,151 @@ func TestUpdateHealth(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTPU7xEndToEndPrepareAndCDISpec(t *testing.T) {
+	t.Setenv("NODE_NAME", "tpu7x-node")
+	t.Setenv(NodeIPEnv, "10.0.0.2")
+
+	root := t.TempDir()
+	writeFiles(t, root, tpu7xFourChipFiles())
+
+	hardware, err := probeTPUHardware(root)
+	if err != nil {
+		t.Fatalf("probeTPUHardware: %v", err)
+	}
+
+	// Only accelerator is configured; chip count and 3D topology are inferred.
+	labels := map[string]string{AcceleratorLabel: "tpu7x"}
+	completeLabelsFromHardware(labels, hardware)
+	if labels[AcceleratorCountLabel] != "4" || labels[TopologyLabel] != "2x2x1" {
+		t.Fatalf("unexpected completed labels: %v", labels)
+	}
+
+	cdiDir := t.TempDir()
+	config := &Config{flags: &Flags{
+		cdiRoot:                     cdiDir,
+		kubeletPluginsDirectoryPath: t.TempDir(),
+	}}
+	if err := os.MkdirAll(config.DriverPluginPath(), 0750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	state, err := NewDeviceState(config, labels, hardware, make(chan interface{}, 1), consumableSharesPolicy{})
+	if err != nil {
+		t.Fatalf("NewDeviceState: %v", err)
+	}
+	if len(state.allocatable) != 4 {
+		t.Fatalf("allocatable = %d, want 4", len(state.allocatable))
+	}
+
+	claim := claimWithResults(
+		result(DriverName, "tpu7x-node", "0000-00-07", "tpus"),
+		result(DriverName, "tpu7x-node", "0000-00-08", "tpus"),
+		result(DriverName, "tpu7x-node", "0000-00-09", "tpus"),
+		result(DriverName, "tpu7x-node", "0000-00-0a", "tpus"),
+	)
+	prepared, err := state.Prepare(context.Background(), claim)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if len(prepared) != 4 {
+		t.Fatalf("prepared = %d, want 4", len(prepared))
+	}
+
+	// Verify each prepared chip mounts its exact pair of VFIO groups plus
+	// /dev/vfio/vfio (never the unrelated gVNIC /dev/vfio/20).
+	verifyCDICache := func(wantChipNodes map[string][]string) {
+		t.Helper()
+		// Load and validate both common and claim CDI specs through the CDI cache.
+		cache, err := cdiapi.NewCache(cdiapi.WithSpecDirs(cdiDir))
+		if err != nil {
+			t.Fatalf("cdiapi.NewCache: %v", err)
+		}
+		if errs := cache.GetErrors(); len(errs) != 0 {
+			t.Fatalf("CDI cache reported spec errors: %v", errs)
+		}
+
+		if got := len(cache.ListDevices()); got != len(wantChipNodes)+1 {
+			t.Errorf("CDI cache device count = %d, want %d (devices: %v)", got, len(wantChipNodes)+1, cache.ListDevices())
+		}
+		for chipName, wantPaths := range wantChipNodes {
+			qualified := fmt.Sprintf("%s=%s-%s", cdiKind, claim.UID, chipName)
+			dev := cache.GetDevice(qualified)
+			if dev == nil {
+				t.Errorf("CDI cache missing claim device %q", qualified)
+				continue
+			}
+			gotPaths := make([]string, 0, len(dev.ContainerEdits.DeviceNodes))
+			for _, node := range dev.ContainerEdits.DeviceNodes {
+				gotPaths = append(gotPaths, node.Path)
+			}
+			if !slices.Equal(gotPaths, wantPaths) {
+				t.Errorf("device %q nodes = %v, want %v", qualified, gotPaths, wantPaths)
+			}
+			wantEnv := fmt.Sprintf("TPU_DEVICE_%s_RESOURCE_CLAIM=%s", strings.ReplaceAll(chipName, "-", "_"), claim.UID)
+			if !slices.Contains(dev.ContainerEdits.Env, wantEnv) {
+				t.Errorf("device %q env = %v, want %q", qualified, dev.ContainerEdits.Env, wantEnv)
+			}
+		}
+
+		// Verify the common CDI spec on disk exposes the tpu7x environment.
+		commonDev := cache.GetDevice(cdiKind + "=" + cdiCommonDeviceName)
+		if commonDev == nil {
+			t.Fatalf("CDI cache missing common device %q", cdiKind+"="+cdiCommonDeviceName)
+		}
+		for _, wantEnv := range []string{
+			"TPU_ACCELERATOR_TYPE=tpu7x-8",
+			"TPU_TOPOLOGY=2x2x1",
+			"TPU_CHIPS_PER_HOST_BOUNDS=2,2,1",
+			"VBAR_CONTROL_SERVICE_URL=10.0.0.2:8353",
+			"TPU_WORKER_ID=0",
+			"TPU_WORKER_HOSTNAMES=localhost",
+		} {
+			if !slices.Contains(commonDev.ContainerEdits.Env, wantEnv) {
+				t.Errorf("common CDI device env = %v, want %q", commonDev.ContainerEdits.Env, wantEnv)
+			}
+		}
+	}
+
+	verifyCDICache(map[string][]string{
+		"0000-00-07": {"/dev/vfio/9", "/dev/vfio/10", "/dev/vfio/vfio"},
+		"0000-00-08": {"/dev/vfio/12", "/dev/vfio/13", "/dev/vfio/vfio"},
+		"0000-00-09": {"/dev/vfio/14", "/dev/vfio/15", "/dev/vfio/vfio"},
+		"0000-00-0a": {"/dev/vfio/16", "/dev/vfio/17", "/dev/vfio/vfio"},
+	})
+
+	// Simulate a node reboot where the transient CDI spec is wiped and the
+	// kernel assigns shifted IOMMU group numbers to the same PCI slots.
+	// Checkpoint recovery must recreate the CDI spec with the refreshed paths.
+	specPath := claimSpecPath(cdiDir, string(claim.UID))
+	if err := os.Remove(specPath); err != nil {
+		t.Fatalf("Remove(%s): %v", specPath, err)
+	}
+	rebootedHardware := &tpuHardware{
+		devDirectory: devDirectoryVfio,
+		chipCount:    4,
+		generation:   "tpu7x",
+		chips: []tpuChip{
+			{name: "0000-00-07", deviceFiles: []string{"30", "31"}},
+			{name: "0000-00-08", deviceFiles: []string{"32", "33"}},
+			{name: "0000-00-09", deviceFiles: []string{"34", "35"}},
+			{name: "0000-00-0a", deviceFiles: []string{"36", "37"}},
+		},
+	}
+	restartedState, err := NewDeviceState(config, labels, rebootedHardware, make(chan interface{}, 1), consumableSharesPolicy{})
+	if err != nil {
+		t.Fatalf("NewDeviceState (restarted): %v", err)
+	}
+	restored, err := restartedState.Prepare(context.Background(), claim)
+	if err != nil {
+		t.Fatalf("Prepare (restarted): %v", err)
+	}
+	assertDevicesEqual(t, prepared, restored)
+	verifyCDICache(map[string][]string{
+		"0000-00-07": {"/dev/vfio/30", "/dev/vfio/31", "/dev/vfio/vfio"},
+		"0000-00-08": {"/dev/vfio/32", "/dev/vfio/33", "/dev/vfio/vfio"},
+		"0000-00-09": {"/dev/vfio/34", "/dev/vfio/35", "/dev/vfio/vfio"},
+		"0000-00-0a": {"/dev/vfio/36", "/dev/vfio/37", "/dev/vfio/vfio"},
+	})
 }

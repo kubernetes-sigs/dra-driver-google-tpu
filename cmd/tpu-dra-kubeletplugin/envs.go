@@ -119,8 +119,8 @@ func addPodsliceOrSliceEnvs(tpuGen, enableICIResiliency string, requestedChipCou
 		return err
 	}
 
-	// Enable ICI resiliency on for v4 / v5p topologies >= 4x4x4.
-	if strings.HasPrefix(tpuGen, "v4") || strings.HasPrefix(tpuGen, "v5p") {
+	// Enable ICI resiliency on for v4 / v5p / tpu7x topologies >= 4x4x4.
+	if strings.HasPrefix(tpuGen, "v4") || strings.HasPrefix(tpuGen, "v5p") || tpuGen == "tpu7x" {
 		if cubeOrLarger(topologyDims) {
 			envs[ICIResiliencyEnv] = "true"
 			if strings.ToLower(enableICIResiliency) == "false" {

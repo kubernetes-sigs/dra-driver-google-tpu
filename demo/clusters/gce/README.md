@@ -126,7 +126,7 @@ Assuming the single host topology 1x1 for 1 TPU chips
 ```
 
 The warning is expected, not a bug: v5e's "device" and "podslice" form factors
-are the same silicon and the same PCI id, so `tpuGenerationFromPCIIDs` cannot
+are the same silicon and the same PCI id, so `tpuFamilyFromPCIIDs` cannot
 tell them apart and resolves to one of them (see the comment on
 `tpuGenerationFamily` in `hardware.go`). It only double checks a label another
 source already provided and never blocks anything.
@@ -174,7 +174,7 @@ backend: tpu
 ```
 
 `tpu-info`'s own PCI scan (`GOOGLE_PCI_VENDOR_ID` + device id, the same
-technique `tpuGenerationFromPCIIDs` in `hardware.go` uses) independently agrees
+technique `tpuFamilyFromPCIIDs` in `hardware.go` uses) independently agrees
 with the driver: a real v5e chip, one device.
 
 Without `IPC_LOCK` and `SYS_RESOURCE` on the container, this fails instead with

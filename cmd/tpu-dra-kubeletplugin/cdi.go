@@ -19,6 +19,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"k8s.io/klog/v2"
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
@@ -100,10 +101,14 @@ func (cdi *CDIHandler) CreateClaimSpecFile(claimUID string, devices PreparedDevi
 	}
 
 	for _, device := range devices {
+		// Replace hyphens (e.g. "0000-00-07" for multi-VF PCI slots) so the
+		// environment variable name is POSIX-compliant; single-VF names like
+		// "accel0" or "12" are unchanged.
+		envDeviceName := strings.ReplaceAll(device.DeviceName, "-", "_")
 		claimEdits := cdiapi.ContainerEdits{
 			ContainerEdits: &cdispec.ContainerEdits{
 				Env: []string{
-					fmt.Sprintf("TPU_DEVICE_%s_RESOURCE_CLAIM=%s", device.DeviceName, claimUID),
+					fmt.Sprintf("TPU_DEVICE_%s_RESOURCE_CLAIM=%s", envDeviceName, claimUID),
 				},
 			},
 		}
