@@ -52,6 +52,12 @@ const (
 	// AllowMultipleAllocations and consumable capacity, so that more than one
 	// ResourceClaim can be allocated the chips on a node.
 	ConsumableShares featuregate.Feature = "ConsumableShares"
+
+	// DeviceTaintUnhealthy publishes unhealthy TPU devices with a NoSchedule
+	// device taint instead of omitting them from the ResourceSlice. It needs
+	// DRADeviceTaints on the cluster: without it the API server drops the taint
+	// and the device looks healthy.
+	DeviceTaintUnhealthy featuregate.Feature = "DeviceTaintUnhealthy"
 )
 
 // defaultFeatureGates holds the driver's own gates. Version fields use the
@@ -62,6 +68,13 @@ const (
 // emulation version stream with component-base.
 var defaultFeatureGates = map[featuregate.Feature]featuregate.VersionedSpecs{
 	ConsumableShares: {
+		{
+			Default:    false,
+			PreRelease: featuregate.Alpha,
+			Version:    version.MajorMinor(0, 3),
+		},
+	},
+	DeviceTaintUnhealthy: {
 		{
 			Default:    false,
 			PreRelease: featuregate.Alpha,
