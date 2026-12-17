@@ -94,6 +94,25 @@ func parseTpuEnv(raw string) map[string]string {
 	return envMap
 }
 
+// acceleratorLabelForTpuEnvType returns the accelerator label of the
+// generation whose tpuEnvPrefix (tpuGenerationFamilies in hardware.go) is the
+// longest prefix of the lowercase tpu-env ACCELERATOR_TYPE accelTypeLower, so
+// that v5litepod wins over v5lite. Empty if no generation matches.
+func acceleratorLabelForTpuEnvType(accelTypeLower string) string {
+	var label, prefix string
+	for _, family := range tpuGenerationFamilies {
+		for _, generation := range family.generations {
+			if generation.tpuEnvPrefix == "" || len(generation.tpuEnvPrefix) <= len(prefix) {
+				continue
+			}
+			if strings.HasPrefix(accelTypeLower, generation.tpuEnvPrefix) {
+				label, prefix = generation.acceleratorLabel, generation.tpuEnvPrefix
+			}
+		}
+	}
+	return label
+}
+
 // mapTpuEnvToLabels maps parsed tpu-env variables to the canonical TPU labels.
 func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 	accelType := envMap["ACCELERATOR_TYPE"]
@@ -105,22 +124,9 @@ func mapTpuEnvToLabels(envMap map[string]string) map[string]string {
 	}
 
 	// Map accelerator to the "tpu-<gen>-<form factor>" naming used by the labels.
-	var accelerator string
 	accelTypeLower := strings.ToLower(accelType)
-	switch {
-	case strings.HasPrefix(accelTypeLower, "v5litepod"):
-		accelerator = "tpu-v5-lite-podslice"
-	case strings.HasPrefix(accelTypeLower, "v5lite"):
-		accelerator = "tpu-v5-lite-device"
-	case strings.HasPrefix(accelTypeLower, "v5p"):
-		accelerator = "tpu-v5p-slice"
-	case strings.HasPrefix(accelTypeLower, "v6e"):
-		accelerator = "tpu-v6e-slice"
-	case strings.HasPrefix(accelTypeLower, "v4"):
-		accelerator = "tpu-v4-podslice"
-	case strings.HasPrefix(accelTypeLower, "v3"):
-		accelerator = "tpu-v3-device"
-	default:
+	accelerator := acceleratorLabelForTpuEnvType(accelTypeLower)
+	if accelerator == "" {
 		accelerator = accelTypeLower // fallback
 	}
 
