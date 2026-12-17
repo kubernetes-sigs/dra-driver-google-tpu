@@ -110,9 +110,8 @@ func AcceleratorGen(accelerator string) (string, error) {
 	return gen, nil
 }
 
-// numCores calculates the number of cores based on the topology.
-// Lite = 1 core per chip
-// Non-lite = 2 cores per chip.
+// numCores calculates the number of cores based on the topology and the
+// generation's cores per chip (tpuGenerationFamilies in hardware.go).
 func numCores(tpuGen string, topologyDims []int64) (int, error) {
 	// Calculate total chips in the podslice.
 	totalChips, err := calculateTotalChips(topologyDims)
@@ -120,13 +119,11 @@ func numCores(tpuGen string, topologyDims []int64) (int, error) {
 		return 0, err
 	}
 
-	// lite-device and lite-podslice have 1 core per chip.
-	// v6e is also a "lite"
-	if strings.Contains(tpuGen, "lite") || strings.Contains(tpuGen, "v6e") {
-		return totalChips, nil
+	generation, ok := lookupTPUGeneration(tpuGen)
+	if !ok {
+		return 0, fmt.Errorf("invalid TPU generation: %s", tpuGen)
 	}
-	// device and podslice have 2 cores per chip.
-	return totalChips * 2, nil
+	return totalChips * generation.coresPerChip, nil
 }
 
 func calculateHostBounds(requestedChipCount int, topologyDims []int64) (string, error) {
@@ -217,13 +214,17 @@ func isSingleHost(chipCount int, topologyDims []int64) (bool, error) {
 }
 
 func wrap(tpuGen string, topologyDims []int64) (string, error) {
-	switch tpuGen {
-	case "v3", "v4", "v4lite", "v5p":
+	generation, ok := lookupTPUGeneration(tpuGen)
+	if !ok {
+		return "", fmt.Errorf("invalid TPU generation: %s", tpuGen)
+	}
+	switch generation.wrap {
+	case wrapCube:
 		return wrapVersion(topologyDims), nil
-	case "v5lite", "v5litepod", "v6e":
+	case wrapLitePodRule:
 		return wrapLitePod(topologyDims), nil
 	}
-	return "", fmt.Errorf("invalid TPU generation: %s", tpuGen)
+	return "", fmt.Errorf("no wraparound rule for TPU generation: %s", tpuGen)
 }
 
 func wrapVersion(topologyDims []int64) string {
