@@ -238,6 +238,7 @@ func (s *DeviceState) prepareDevices(claim *resourceapi.ResourceClaim) (Prepared
 				PoolName:     result.Pool,
 				DeviceName:   result.Device,
 				CDIDeviceIDs: s.cdi.GetClaimDevices(string(claim.UID), []string{result.Device}),
+				ShareID:      result.ShareID,
 			},
 			ContainerEdits: perDeviceCDIContainerEdits[result.Device],
 		}
