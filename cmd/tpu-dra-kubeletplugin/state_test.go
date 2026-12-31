@@ -27,6 +27,7 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
 	"sigs.k8s.io/yaml"
@@ -447,6 +448,37 @@ func TestPrepareRestoredClaimRecreatesMissingClaimSpec(t *testing.T) {
 
 	assertDevicesEqual(t, prepared, restored)
 	assertClaimSpecResolvesPreparedDevices(t, cdiDir, string(claim.UID), restored)
+}
+
+// The share ID is part of what identifies one allocation of a shared chip. It has
+// to survive a first Prepare and a restore from the checkpoint, and has to stay
+// unset for a chip that is not shared.
+func TestPrepareReturnsShareID(t *testing.T) {
+	pluginDir := t.TempDir()
+	cdiDir := t.TempDir()
+
+	shared := result(DriverName, "tpu-pool", "tpu0", "tpus")
+	shared.ShareID = new(types.UID("share-0"))
+	claim := claimWithResults(shared, result(DriverName, "tpu-pool", "tpu1", "tpus"))
+
+	for _, step := range []string{"first prepare", "restored from checkpoint"} {
+		state := newTestDeviceStateWithDirs(t, pluginDir, cdiDir, 2, "tpu0", "tpu1")
+		prepared, err := state.Prepare(context.Background(), claim)
+		if err != nil {
+			t.Fatalf("%s: Prepare: %v", step, err)
+		}
+		if len(prepared) != 2 {
+			t.Fatalf("%s: prepared %d devices, want 2", step, len(prepared))
+		}
+		if got := prepared[0].ShareID; got == nil {
+			t.Errorf("%s: shared chip has no ShareID, want share-0", step)
+		} else if *got != "share-0" {
+			t.Errorf("%s: shared chip ShareID = %q, want share-0", step, *got)
+		}
+		if got := prepared[1].ShareID; got != nil {
+			t.Errorf("%s: unshared chip ShareID = %q, want nil", step, *got)
+		}
+	}
 }
 
 func TestPrepareRestoredClaimIsIdempotentWhenClaimSpecExists(t *testing.T) {
